@@ -50,6 +50,10 @@ FOOT = (960, 580)
 STAND = (910, 520, 1010, 640)     # just round the feet, zoomed out or not
 AHEAD = {"w": (0, -110), "s": (0, 110), "a": (-110, 0), "d": (110, 0)}   # where a step would go
 STEP = 0.35                    # seconds per step up or down in the grass
+TILT_DOWN = 1600             # mouse pixels with the right button held: far past straight down,
+                             # where the camera stops, so it always ends looking at the floor
+TILT_STEP = 100              # each step up while looking for the AniCenter
+TILT_STEPS = 8               # up to about level with the ground
 BATTLE_LIMIT = 180              # seconds; a battle that takes longer is not one the macro knows
 
 
@@ -411,7 +415,7 @@ class Farmer:
     def go_out(self):
         self._set("Walking to the grass")
         self._hold("s", self.cfg.sf_walk_out)
-        self._hold("o", 2.0)                         # zoom out as far as it goes
+        self._zoom_out()
         self._hold("s", self.cfg.sf_to_grass)
 
     def grass(self):
@@ -423,7 +427,7 @@ class Farmer:
             if kind in ("menu", "moves", "party"):  # a battle's intro alone is no reason to stop
                 self.battle()
                 outside, last, home = 0, None, None  # the battle may have turned the camera
-                self._hold("o", 2.0)                 # zoomed out the patch is all in sight
+                self._zoom_out()                     # the battle put the camera back
                 continue
             if kind != "world":
                 self.wait(0.3)
@@ -474,12 +478,16 @@ class Farmer:
             self._hold(last, STEP)                   # W D S A: a small circle in the grass
             step += 1
 
+    def _zoom_out(self):
+        """The user's view for the grass: zoomed out (O) and looking down from above (right
+        mouse button held, mouse moved down). The tilt stops at straight down, so too much is
+        fine."""
+        self._hold("o", 2.0)
+        self._input(self.game.drag, TILT_DOWN, self.wait)
+
     def go_back(self):
         self._set("Turning to the AniCenter")
-        for zoom in range(5):
-            if self._face_centre(turns=60, lost_ok=zoom < 4):
-                break
-            self._hold("i", 0.6)                     # zoomed out too far to see it: come closer
+        self._find_centre()
         self._set("Walking to the AniCenter")
         for _ in range(60):
             self._hold("w", 0.5)
@@ -488,10 +496,22 @@ class Farmer:
                 return
             if read_screen(frame).kind != "world":
                 self.battle()                        # a wild Animon on the way
-                self._face_centre(turns=60)
+                self._find_centre()
             else:
                 self._face_centre(turns=6, lost_ok=True)
         raise Lost("walked for 30 seconds without reaching the AniCenter")
+
+    def _find_centre(self):
+        """From looking straight down, tilt up a step at a time and turn all the way round at
+        each step until the AniCenter is ahead. Not found: zoom in a little and do it again."""
+        for zoom in range(4):
+            self._input(self.game.drag, TILT_DOWN, self.wait)
+            for _ in range(TILT_STEPS):
+                self._input(self.game.drag, -TILT_STEP, self.wait)
+                if self._face_centre(turns=60, lost_ok=True):
+                    return
+            self._hold("i", 0.6)                     # too far out to make it out: come closer
+        raise Lost("could not find the AniCenter by tilting and turning the camera")
 
     def _face_centre(self, turns, lost_ok=False):
         for _ in range(turns):

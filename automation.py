@@ -15,6 +15,7 @@ SCANCODES = {"w": 0x11, "a": 0x1E, "s": 0x1F, "d": 0x20, "e": 0x12, "o": 0x18,
              "left": 0x4B, "right": 0x4D}
 EXTENDED = {"left", "right"}             # arrow keys need the extended-key flag
 BUTTON_FLAGS = {"left": (0x0002, 0x0004), "right": (0x0008, 0x0010)}
+DRAG_FROM = (960, 330)       # open world above the character: a right click there does nothing
 
 user32.IsIconic.argtypes = [HANDLE]
 user32.ShowWindow.argtypes = [HANDLE, ctypes.c_int]
@@ -71,6 +72,16 @@ class Game:
             wait(seconds)
         finally:
             self._key(key, False)
+
+    def drag(self, dy, wait):
+        """Hold the right mouse button and move the mouse down by `dy` pixels (up when negative):
+        turns the camera to look down from above. `wait` sleeps and may raise to abort; the
+        button is always let go."""
+        self._guard()
+        self._drag(dy, wait)
+
+    def _drag(self, dy, wait):
+        pass                                      # the simulator has no camera
 
     def afk_move(self, point):
         self._move(point)
@@ -191,6 +202,18 @@ class RobloxGame(Game):
         time.sleep(0.03)
         _mouse(0x0001, -1, 0)
         time.sleep(0.05)
+
+    def _drag(self, dy, wait):
+        self._move(DRAG_FROM)
+        down, up = BUTTON_FLAGS["right"]
+        _mouse(down)
+        try:
+            step = 8 if dy > 0 else -8
+            for _ in range(abs(dy) // 8):        # small steps, as a hand would, so Roblox sees them all
+                _mouse(0x0001, 0, step)
+                wait(0.01)
+        finally:
+            _mouse(up)
 
     def _click(self, point, button="left", times=1):
         self._move(point, again=times == 1)
