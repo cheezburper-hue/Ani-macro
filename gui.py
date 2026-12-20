@@ -20,6 +20,7 @@ from automation import RobloxGame, keep_awake, key_pressed
 from config import ROOT, Config
 from simulator import FakeGame
 from snowflake import Farmer
+from beam import BeamHunter
 from state_machine import GOKU_STATES, HELD_STATES, Hunter, State, format_time
 from vision import REF_H, REF_W, WindowLost
 
@@ -152,6 +153,7 @@ class Window(QMainWindow):
         self.cfg = Config.load()
         self.hunter = self.thread = None
         self.farmer = self.farm_thread = None
+        self.beam = self.beam_thread = None
         self.simulated = False
         self.last_frame = None
         self.last_shown = 0.0
@@ -221,7 +223,8 @@ class Window(QMainWindow):
         self.log_view = QPlainTextEdit(readOnly=True, maximumBlockCount=2000)
         for name, page in (("Log", self.log_view), ("Discord", self._discord_tab()),
                            ("AFK keep-alive", self._afk_tab()), ("Detection", self._detection_tab()),
-                           ("Test", self._test_tab()), ("Snowflake farming", self._farm_tab())):
+                           ("Test", self._test_tab()), ("Snowflake farming", self._farm_tab()),
+                           ("Shiny Beam", self._beam_tab())):
             self.tabs.addTab(page, name)
 
         right = QVBoxLayout()
@@ -354,7 +357,7 @@ class Window(QMainWindow):
         return self.farm_thread is not None and self.farm_thread.is_alive()
 
     def start_farm(self):
-        if self.running or self.farming:
+        if self.running or self.farming or self.beaming:
             return
         game = RobloxGame()
         try:
@@ -379,6 +382,59 @@ class Window(QMainWindow):
     def stop_farm(self):
         if self.farmer:
             self.farmer.stop()
+
+    def _beam_tab(self):
+        self.beam_start = button("START SHINY BEAM", self.start_beam, "start")
+        self.beam_stop = button("STOP SHINY BEAM", self.stop_beam)
+        row = QHBoxLayout()
+        row.addWidget(self.beam_start)
+        row.addWidget(self.beam_stop)
+        self.beam_values = {}
+        stats = QGridLayout()
+        for i, (key, text) in enumerate((("state", "Status"), ("runtime", "Time"),
+                                         ("encounters", "Encounters"), ("normals", "Normal"),
+                                         ("shinies", "Shiny"))):
+            stats.addWidget(QLabel(text, objectName="dim"), i // 3, (i % 3) * 2)
+            self.beam_values[key] = QLabel("-", objectName="value")
+            stats.addWidget(self.beam_values[key], i // 3, (i % 3) * 2 + 1)
+        note = QLabel("Separate from the shiny Goku hunt. Stand in Devil's Sewer where W walks you "
+                      "into the shark. Normal (orange) Shark Devils are reset with RESET, then YES. "
+                      "A red one is held: nothing is clicked, Discord pings you, and the pointer "
+                      "moves now and then so Roblox does not disconnect you. If it is not sure, it "
+                      "holds it for you too. Stop it yourself when you are back. F8 stops it too.",
+                      objectName="dim", wordWrap=True)
+        return card(row, stats, note)
+
+    @property
+    def beaming(self):
+        return self.beam_thread is not None and self.beam_thread.is_alive()
+
+    def start_beam(self):
+        if self.running or self.farming or self.beaming:
+            return
+        game = RobloxGame()
+        try:
+            game.attach()
+        except WindowLost as error:
+            self.beam_values["state"].setText(f"Cannot start: {error}")
+            return
+        self.beam = BeamHunter(game, self.cfg, self.notifier, self.bridge.event.emit)
+        self.beam_thread = threading.Thread(target=self._run_beam, daemon=True, name="beam")
+        self.beam_thread.start()
+        self._refresh_buttons()
+
+    def _run_beam(self):
+        keep_awake(True)
+        try:
+            self.beam.run()
+        except Exception:                    # shown in the log instead of closing silently
+            log.exception("Shiny Beam crashed")
+        finally:
+            keep_awake(False)
+
+    def stop_beam(self):
+        if self.beam:
+            self.beam.stop()
 
     def _build_found(self):
         self.found_page = QWidget(objectName="shiny")
@@ -456,6 +512,9 @@ class Window(QMainWindow):
         if self.farming and not self.farmer.stopping:
             self.farmer.stop()
             log.warning("EMERGENCY STOP")
+        if self.beaming and not self.beam.stopping:
+            self.beam.stop()
+            log.warning("EMERGENCY STOP")
 
     def _poll(self):
         """Every 30 ms: emergency key, clock, buttons."""
@@ -470,11 +529,15 @@ class Window(QMainWindow):
         held = running and self.hunter.held
         paused = running and self.hunter.paused and not held
         for widget in (self.start_button, self.sim_normal, self.sim_shiny, self.capture_button):
-            widget.setEnabled(not running and not self.farming)
-        self.farm_start.setEnabled(not running and not self.farming)
+            widget.setEnabled(not running and not self.farming and not self.beaming)
+        self.farm_start.setEnabled(not running and not self.farming and not self.beaming)
         self.farm_stop.setEnabled(self.farming)
         if self.farming:
             self.farm_values["runtime"].setText(format_time(time.monotonic() - self.farmer.started))
+        self.beam_start.setEnabled(not running and not self.farming and not self.beaming)
+        self.beam_stop.setEnabled(self.beaming)
+        if self.beaming:
+            self.beam_values["runtime"].setText(format_time(time.monotonic() - self.beam.started))
         self.pause_button.setEnabled(running and not paused and not held)
         self.resume_button.setEnabled(paused)
         self.stop_button.setEnabled(running)
@@ -498,6 +561,9 @@ class Window(QMainWindow):
         elif kind == "farm":
             for key in ("state", "wins", "heals", "faints"):
                 self.farm_values[key].setText(str(data[key]))
+        elif kind == "beam":
+            for key in ("state", "encounters", "normals", "shinies"):
+                self.beam_values[key].setText(str(data[key]))
         elif kind == "afk":
             self.afk_text = data
             self._refresh_found()
@@ -672,6 +738,10 @@ class Window(QMainWindow):
         if self.hunter:
             self.hunter.stop()
             self.thread.join(2)
+        for worker, thread in ((self.farmer, self.farm_thread), (self.beam, self.beam_thread)):
+            if worker:                       # lets a held W key go before the window closes
+                worker.stop()
+                thread.join(2)
         self.notifier.close()
         self.timer.stop()
         event.accept()

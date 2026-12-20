@@ -123,3 +123,19 @@ instead of wandering. F8 stops it too.
 
 The walking times are first guesses. Watch the first loop and change them in the tab if the
 character stops short or walks too far.
+
+## Shiny Beam (separate mode)
+
+Tab **Shiny Beam**. Stand in Devil's Sewer where walking forward (W) sets off the shark
+cutscene, then press **START SHINY BEAM**. The loop:
+
+1. Holds W until the shark cutscene and the Shark Devil encounter.
+2. Looks at the Shark Devil's colour on the battle screen. Orange is normal; red is shiny.
+3. Normal: clicks **RESET**, then **YES** (both found by picture), and walks again.
+4. Shiny: holds it. Nothing is clicked or pressed any more. It saves a screenshot to
+   `screenshots`, pings you in Discord, and moves the pointer now and then so Roblox does not
+   disconnect you. Stop it yourself when you are back.
+
+If the colour is neither clearly orange nor clearly red for 20 seconds, it holds the encounter
+the same way and Discord says "possible shiny". If no encounter comes in 2 minutes of walking,
+it stops and tells Discord. F8 stops it too.
