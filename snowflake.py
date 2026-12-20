@@ -651,7 +651,10 @@ class Farmer:
             if screen.kind == "party":
                 if picked == 0:
                     self.faints += 1
-                    log.warning("Your Animon fainted: picking another one")
+                    # The game makes you send one out before RUN is there: no fighting with it,
+                    # RUN at the menu, then back to the AniCenter to heal.
+                    self.out_of_moves = True
+                    log.warning("Your Animon fainted: sending one out only to run, then healing")
                     self._tell(f"farm-faint-{self.faints}", "💀 Your Animon fainted", frame, ping=True)
                 choices = party_choices(screen.lines)
                 if not choices:
