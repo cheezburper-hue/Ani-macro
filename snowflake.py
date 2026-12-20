@@ -35,11 +35,15 @@ FIGHT_TO_RUN = (427, 40)        # RUN's centre, from FIGHT's, at full size (user
 BUBBLE_AT = (900, 200)          # on the speech bubble: clicking it shows the next line
 HEALED = "Your Animon are all healed up! Take care out there!"
 HEAL_LINES = ("Welcome to the AniCenter!", "Let me take a look at your Animon...", HEALED)
-FEET = (660, 600, 1260, 1000)   # around your character's feet: the grass you stand in
+# Right under your character: the grass you stand in. A wider box also took in the grass beside
+# the path while standing on it (user's picture, wandered_onto_path.webp).
+FEET = (860, 560, 1060, 960)
 GRASS_MIN = 0.05
-# Back into the grass: undo the step that left it. Not "towards the most grass on screen": by
-# the door the blue AniCenter reads as grass ahead (user's recording, 25 s).
+# Back into the grass: first undo the step that left it. Then walk towards grass in sight, but
+# only clear grass (0.07): by the door the blue AniCenter reads 0.05 ahead (recording, 25 s).
 UNDO = {"w": "s", "s": "w", "a": "d", "d": "a"}
+GRASS_SIDES = {"w": (760, 300, 1160, 560), "a": (300, 450, 760, 1000), "d": (1160, 450, 1500, 1000)}
+GRASS_IN_SIGHT = 0.07
 STEP = 0.35                    # seconds per step up or down in the grass
 BATTLE_LIMIT = 180              # seconds; a battle that takes longer is not one the macro knows
 
@@ -193,6 +197,13 @@ def grass_score(frame, box):
     return float((blue & near).mean())
 
 
+def towards_grass(frame):
+    """W, A or D towards clear grass in sight, or None."""
+    sides = {key: grass_score(frame, box) for key, box in GRASS_SIDES.items()}
+    key = max(sides, key=sides.get)
+    return key if sides[key] >= GRASS_IN_SIGHT else None
+
+
 def on_spawn_mat(frame):
     """The red mat under the AniCenter spawn point fills the bottom middle."""
     h, s, v = vision.hsv(frame, (730, 660, 1190, 990))
@@ -206,7 +217,8 @@ class _Finder:
     def __init__(self):
         self.sift = cv2.SIFT_create()
         self.templates = []
-        for name in ("anicenter_far.png", "anicenter_near.png"):
+        # far / near: straight on from the grass; side: half cut off, seen from beside the path.
+        for name in ("anicenter_far.png", "anicenter_near.png", "anicenter_side.png"):
             image = cv2.imread(str(config.ROOT / "assets" / name), cv2.IMREAD_GRAYSCALE)
             self.templates.append(self.sift.detectAndCompute(image, None))
         self.matcher = cv2.BFMatcher()
@@ -377,9 +389,13 @@ class Farmer:
                 outside += 1                         # walked out: back into the grass
                 if outside > 40:
                     raise Lost("walked out of the grass and could not find it again")
-                # Undo the step that left it; if 3 steps do not help (or there was none: the
-                # walk out stopped short), go on with S, the way the walk out enters the grass.
-                self._hold(UNDO[last] if last and outside <= 3 else "s", STEP)
+                # Undo the step that left it (no step yet: the walk out stopped short, so S, the
+                # way it enters the grass). After 3 steps: towards grass in sight, else S.
+                if outside <= 3:
+                    key = UNDO[last] if last else "s"
+                else:
+                    key = towards_grass(frame) or "s"
+                self._hold(key, STEP)
                 continue
             outside = 0
             last = "wdsa"[step % 4]
