@@ -46,6 +46,8 @@ GRASS_SIDES = {"w": (760, 300, 1160, 560), "a": (300, 450, 760, 1000), "d": (116
 GRASS_IN_SIGHT = 0.07
 PATCH_MIN = 20000            # smaller blue patches are scenery or the party icons
 HOME_REACH = 450             # further than this from the patch it left: not that patch
+TREE_NEAR = 300              # the user's tree picture: its leaves 204 px off; elsewhere 377+
+PATH_FAR = 300               # in every grass picture the path is 65 to 160 px from the feet
 FOOT = (960, 580)
 STAND = (910, 520, 1010, 640)     # just round the feet, zoomed out or not
 AHEAD = {"w": (0, -110), "s": (0, 110), "a": (-110, 0), "d": (110, 0)}   # where a step would go
@@ -236,6 +238,38 @@ def nearest(labels, patch):
     ys, xs = np.nonzero(labels[::4, ::4] == patch)
     i = int(np.argmin((xs * 4 - FOOT[0]) ** 2 + (ys * 4 - FOOT[1]) ** 2))
     return int(xs[i] * 4), int(ys[i] * 4)
+
+
+def _nearest_in(mask, near_than):
+    ys, xs = np.nonzero(mask[::4, ::4])
+    if not len(xs):
+        return None
+    d = (xs * 4 - FOOT[0]) ** 2 + (ys * 4 - FOOT[1]) ** 2
+    i = int(np.argmin(d))
+    return (int(xs[i] * 4), int(ys[i] * 4)) if d[i] < near_than ** 2 else None
+
+
+def _big(mask, area):
+    mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    return np.isin(labels, [i for i in range(1, count) if stats[i, 4] >= area])
+
+
+def tree_near(frame):
+    """The nearest point of the snow tree's leaves (the user's picture: big, bright, flat, blue)
+    within TREE_NEAR of the feet, or None. Grass is the same blue but full of fine edges."""
+    h, s, v = cv2.split(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
+    texture = cv2.blur(np.abs(cv2.Laplacian(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), cv2.CV_32F)),
+                       (15, 15))
+    leaves = (h >= 97) & (h <= 108) & (s > 110) & (v >= 240) & (texture < 6)
+    return _nearest_in(_big(leaves, 8000), TREE_NEAR)
+
+
+def path_near(frame):
+    """The nearest point of the brown path (where the patch starts), or None."""
+    h, s, v = cv2.split(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
+    brown = ((h <= 20) | (h >= 140)) & (s >= 20) & (s <= 110) & (v >= 90) & (v <= 215)
+    return _nearest_in(_big(brown, 40000), 2000)
 
 
 def towards(point):
@@ -430,7 +464,7 @@ class Farmer:
 
     def grass(self):
         self._set("In the grass")
-        step, outside, last, home = 0, 0, None, None
+        step, outside, last, home, been_in = 0, 0, None, None, False
         while not (self.out_of_moves or self.need_heal):
             frame = self.game.frame()
             kind = read_screen(frame).kind
@@ -444,11 +478,13 @@ class Farmer:
                 continue
             labels, big = grass_patches(frame)
             inside = grass_score(frame, FEET) >= GRASS_MIN
-            if not inside and home and big:
-                # Walked out of the patch it was in: back to it (its centre moves little in one
-                # step), never to another patch further off such as the grass by the path.
-                near = min(big, key=lambda i: _distance(big[i], home))
-                if _distance(big[near], home) < HOME_REACH ** 2:
+            if not inside and been_in and big:
+                # Walked out of the patch it was in, or the battle turned the camera: back to the
+                # patch it was in (its centre moves little in one step), else the nearest one.
+                # Never one further off, such as the grass by the path.
+                near = min(big, key=lambda i: _distance(big[i], home)) if home else \
+                    min(big, key=lambda i: _distance(nearest(labels, i), FOOT))
+                if _distance(nearest(labels, near), FOOT) < HOME_REACH ** 2:
                     outside += 1
                     if outside > 40:
                         raise Lost("walked out of the grass and could not find it again")
@@ -458,7 +494,7 @@ class Farmer:
                     continue
             here = patch_at(labels, big, STAND) if inside else None
             if here is not None:
-                outside, home = 0, big[here]
+                outside, home, been_in = 0, big[here], True
                 # The next step of the circle, but only one that stays in this patch. At its edge
                 # the step out AND the step back are both left out: skipping only the step out
                 # made every circle end one step deeper in the patch.
@@ -473,6 +509,14 @@ class Farmer:
                     if key in allowed:
                         step += turn
                         break
+                tree, path = tree_near(frame), path_near(frame)
+                if tree:
+                    # The tree's leaves: step away from them, staying in the patch if possible.
+                    key = max([k for k in "wdsa" if fits[k]] or [UNDO[towards(tree)]],
+                              key=lambda k: _distance((FOOT[0] + AHEAD[k][0], FOOT[1] + AHEAD[k][1]),
+                                                      tree))
+                elif path and _distance(path, FOOT) > PATH_FAR ** 2:
+                    key = towards(path)              # deep in the patch: back to its start by the path
                 last = key
                 self._hold(key, STEP)
                 step += 1
