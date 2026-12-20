@@ -31,6 +31,8 @@ UNSURE_LIMIT = 20                   # seconds at the menu without a verdict: loc
 WALK_LIMIT = 120                    # seconds of holding W without an encounter: stop
 BUTTONS = {"reset": ((1500, 850, 1920, 1009), config.ROOT / "assets" / "beam_reset.png"),
            "yes": ((1000, 250, 1700, 650), config.ROOT / "assets" / "beam_yes.png")}
+WALL = config.ROOT / "assets" / "beam_wall.png"   # the user's picture: stuck on the sewer wall
+WALL_MATCH = 0.45            # the user's recording: 0.57 to 0.67 at that wall, 0.29 elsewhere
 KEEP_ALIVE_AT = ((960, 120), (1010, 150))   # open sky above the battle, away from every button
 
 
@@ -78,6 +80,24 @@ def find_button(frame, name):
         if score > best[0]:
             best = (score, (left + x + button.shape[1] // 2, top + y + button.shape[0] // 2))
     return best[1] if best[0] > 0.8 else None
+
+
+_wall = None
+
+
+def _shape(gray):
+    small = cv2.resize(gray, (172, 73), interpolation=cv2.INTER_AREA).astype(np.float32)
+    return (small - small.mean()) / (small.std() + 1e-3)
+
+
+def at_wall(frame):
+    """The view of the character walked into the sewer wall (the user's picture), compared
+    as a whole: brightness-independent, without the edges where the menus are."""
+    global _wall
+    if _wall is None:
+        _wall = _shape(cv2.imread(str(WALL), cv2.IMREAD_GRAYSCALE))
+    seen = _shape(cv2.cvtColor(frame[120:850, 100:1820], cv2.COLOR_BGR2GRAY))
+    return float((seen * _wall).mean()) > WALL_MATCH
 
 
 def is_black(frame):
@@ -156,6 +176,7 @@ class BeamHunter:
         normal = shiny = 0
         menu_since = None
         walk_since = self.clock()
+        key = "w"
         while not self.stopping:
             frame = self.game.frame()
             if not find_fight(frame):
@@ -163,13 +184,16 @@ class BeamHunter:
                 menu_since = None
                 if is_black(frame):
                     walk_since = self.clock()             # the reset is loading
+                    key = "w"
                     self._set("Resetting")
                     self.wait(0.5)
                     continue
                 if self.clock() - walk_since > WALK_LIMIT:
                     raise Lost("no encounter after 2 minutes of holding W")
-                self._set("Holding W")
-                self._input(self.game.hold, "w", 1.0, self.wait)
+                if at_wall(frame):
+                    key = "s"            # walked into the wall too fast: back off until the shark
+                self._set("Holding W" if key == "w" else "At the wall: holding S")
+                self._input(self.game.hold, key, 1.0, self.wait)
                 continue
             walk_since = self.clock()
             menu_since = menu_since or self.clock()
