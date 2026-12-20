@@ -35,7 +35,12 @@ FIGHT_TO_RUN = (427, 40)        # RUN's centre, from FIGHT's, at full size (user
 BUBBLE_AT = (900, 200)          # on the speech bubble: clicking it shows the next line
 HEALED = "Your Animon are all healed up! Take care out there!"
 HEAL_LINES = ("Welcome to the AniCenter!", "Let me take a look at your Animon...", HEALED)
-STEP = 0.35                     # seconds per step up or down in the grass
+FEET = (660, 600, 1260, 1000)   # around your character's feet: the grass you stand in
+GRASS_MIN = 0.05
+# Back into the grass: undo the step that left it. Not "towards the most grass on screen": by
+# the door the blue AniCenter reads as grass ahead (user's recording, 25 s).
+UNDO = {"w": "s", "s": "w", "a": "d", "d": "a"}
+STEP = 0.35                    # seconds per step up or down in the grass
 BATTLE_LIMIT = 180              # seconds; a battle that takes longer is not one the macro knows
 
 
@@ -173,6 +178,19 @@ def find_nurse(frame):
             cx, cy = left + x + tag.shape[1] // 2, top + y + tag.shape[0] // 2
             best = (score, (int(cx + TAG_TO_HEAD[0] * scale), int(cy + TAG_TO_HEAD[1] * scale)))
     return best[1] if best[0] > 0.8 else None
+
+
+def grass_score(frame, box):
+    """Share of snow-grass blades in `box`: blue pixels (the user's grass picture: hue 99 to 105)
+    next to fine edges. On the user's recording and pictures 0.09 to 0.18 standing in the grass,
+    at most 0.025 on snow, the path, by the door and inside the AniCenter."""
+    crop = frame[box[1]:box[3], box[0]:box[2]]
+    h, s, v = cv2.split(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV))
+    blue = (h >= 96) & (h <= 108) & (s > 140) & (v > 120)
+    gray = cv2.GaussianBlur(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), (3, 3), 0)
+    edges = (np.abs(cv2.Laplacian(gray, cv2.CV_32F)) > 25).astype(np.uint8)
+    near = cv2.dilate(edges, np.ones((5, 5), np.uint8)) > 0
+    return float((blue & near).mean())
 
 
 def on_spawn_mat(frame):
@@ -347,12 +365,26 @@ class Farmer:
 
     def grass(self):
         self._set("In the grass")
-        step = 0
+        step, outside, last = 0, 0, None
         while not (self.out_of_moves or self.need_heal):
-            self._hold("wdsa"[step % 4], STEP)       # W D S A: a small circle in the grass
-            step += 1
-            if read_screen(self.game.frame()).kind != "world":
+            frame = self.game.frame()
+            kind = read_screen(frame).kind
+            if kind in ("menu", "moves", "party"):  # a battle's intro alone is no reason to stop
                 self.battle()
+                outside, last = 0, None              # the battle may have turned the camera
+                continue
+            if kind == "world" and grass_score(frame, FEET) < GRASS_MIN:
+                outside += 1                         # walked out: back into the grass
+                if outside > 40:
+                    raise Lost("walked out of the grass and could not find it again")
+                # Undo the step that left it; if 3 steps do not help (or there was none: the
+                # walk out stopped short), go on with S, the way the walk out enters the grass.
+                self._hold(UNDO[last] if last and outside <= 3 else "s", STEP)
+                continue
+            outside = 0
+            last = "wdsa"[step % 4]
+            self._hold(last, STEP)                   # W D S A: a small circle in the grass
+            step += 1
 
     def go_back(self):
         self._set("Turning to the AniCenter")

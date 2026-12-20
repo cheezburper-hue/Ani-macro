@@ -111,7 +111,8 @@ Tab **Snowflake farming**. Stand on the red spawn mat inside the AniCenter, then
 1. Walks to the nurse (hold W), presses E and clicks her, and clicks through until
    "Take care out there!".
 2. Walks back out of the door (hold S), zooms out (O), and walks on into the grass (hold S).
-3. Walks a small circle (W, D, S, A) in the grass. In a battle it presses FIGHT and picks a SUPER EFFECTIVE move
+3. Walks a small circle (W, D, S, A) in the grass. If it walks out of the grass (seen by the
+   grass's blue blades), it steers back in with W, A, D or S. In a battle it presses FIGHT and picks a SUPER EFFECTIVE move
    with uses left, otherwise any move with uses left. If no move has uses left it runs.
 4. After the set number of battles it turns the camera with the arrow keys until the AniCenter is
    straight ahead and walks to it, then heals again.
