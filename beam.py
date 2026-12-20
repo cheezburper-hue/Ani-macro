@@ -28,6 +28,7 @@ BOX = (1000, 470, 1210, 670)        # where Shark Devil stands in the battle (us
 NORMAL_FRAMES = 8                   # orange in this many menu frames in a row: normal
 SHINY_FRAMES = 3                    # red-pink in this many: shiny
 UNSURE_LIMIT = 20                   # seconds at the menu without a verdict: lock it for you
+AFTER_BLACK = 1.0            # seconds to wait after the reset's black screen before W
 WALK_LIMIT = 120                    # seconds of holding W without an encounter: stop
 BUTTONS = {"reset": ((1500, 850, 1920, 1009), config.ROOT / "assets" / "beam_reset.png"),
            "yes": ((1000, 250, 1700, 650), config.ROOT / "assets" / "beam_yes.png")}
@@ -180,7 +181,7 @@ class BeamHunter:
         normal = shiny = 0
         menu_since = None
         walk_since = self.clock()
-        key = "w"
+        key, was_black = "w", False
         while not self.stopping:
             frame = self.game.frame()
             if not find_fight(frame):
@@ -188,13 +189,21 @@ class BeamHunter:
                 menu_since = None
                 if is_black(frame):
                     walk_since = self.clock()             # the reset is loading
-                    key = "w"
+                    key, was_black = "w", True
                     self._set("Resetting")
                     self.wait(0.5)
                     continue
+                if was_black:
+                    # Back from the black screen: let the sewer load for a second, then walk forward.
+                    was_black = False
+                    self._set("Back from the reset")
+                    self.wait(AFTER_BLACK)
+                    walk_since = self.clock()
+                    continue
                 if self.clock() - walk_since > WALK_LIMIT:
                     raise Lost("no encounter after 2 minutes of holding W")
-                if at_wall(frame):
+                # Only once it has walked a while: right after the reset it always walks forward.
+                if self.clock() - walk_since > 3 and at_wall(frame):
                     key = "s"            # walked into the wall too fast: back off until the shark
                 self._set("Holding W" if key == "w" else "At the wall: holding S")
                 self._input(self.game.hold, key, 1.0, self.wait)
