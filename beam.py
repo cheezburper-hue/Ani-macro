@@ -132,7 +132,8 @@ class BeamHunter:
 
     def _stats(self):
         return {"Encounters": str(self.encounters), "Normal": str(self.normals),
-                "Shiny": str(self.shinies), "Session time": format_time(self.clock() - self.started)}
+                "Shiny": str(self.shinies), "W/L": f"{self.shinies}W / {self.normals}L",
+                "Session time": format_time(self.clock() - self.started)}
 
     # --- the loop
     def run(self):
@@ -193,6 +194,7 @@ class BeamHunter:
                 reset = find_button(frame, "reset")
                 if not reset:
                     raise Lost("the battle menu has no RESET button")
+                self._tell_normal(frame)
                 self._input(self.game.click, reset)
                 self.wait(1.0)                            # the question opens
                 continue
@@ -201,6 +203,18 @@ class BeamHunter:
                 return self._found(f"not clearly normal or shiny for {UNSURE_LIMIT} s "
                                    f"(orange {orange:.0%}, red-pink {pink:.0%})")
             self.wait(0.3)
+
+    def _tell_normal(self, frame):
+        """Like the Goku hunt: one Discord message per normal one, no ping. Sent once per
+        encounter even if RESET has to be clicked again."""
+        orange, pink = colours(frame)
+        jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
+        stats = self._stats() | {"Encounters": str(self.encounters + 1),
+                                 "Normal": str(self.normals + 1),
+                                 "W/L": f"{self.shinies}W / {self.normals + 1}L",
+                                 "Colour": f"orange {orange:.0%}, red {pink:.0%}"}
+        self.notifier.notify(f"{self.session}-beam-normal-{self.encounters + 1}",
+                             "🟠 Not shiny: normal Beam", stats, jpg, routine=True)
 
     def _found(self, unsure):
         """Lock the encounter (shiny, or not sure), tell Discord, keep Roblox awake."""
