@@ -73,14 +73,14 @@ class Game:
         finally:
             self._key(key, False)
 
-    def drag(self, dy, wait):
-        """Hold the right mouse button and move the mouse down by `dy` pixels (up when negative):
-        turns the camera to look down from above. `wait` sleeps and may raise to abort; the
-        button is always let go."""
+    def drag(self, dx, dy, wait):
+        """Hold the right mouse button and move the mouse by (dx, dy) pixels: turns the camera
+        right (dx > 0) or left, and tilts it to look down (dy > 0) or up. `wait` sleeps and may
+        raise to abort; the button is always let go."""
         self._guard()
-        self._drag(dy, wait)
+        self._drag(dx, dy, wait)
 
-    def _drag(self, dy, wait):
+    def _drag(self, dx, dy, wait):
         pass                                      # the simulator has no camera
 
     def afk_move(self, point):
@@ -203,14 +203,15 @@ class RobloxGame(Game):
         _mouse(0x0001, -1, 0)
         time.sleep(0.05)
 
-    def _drag(self, dy, wait):
+    def _drag(self, dx, dy, wait):
         self._move(DRAG_FROM)
         down, up = BUTTON_FLAGS["right"]
         _mouse(down)
         try:
-            step = 8 if dy > 0 else -8
-            for _ in range(abs(dy) // 8):        # small steps, as a hand would, so Roblox sees them all
-                _mouse(0x0001, 0, step)
+            steps = max(abs(dx), abs(dy)) // 8 or 1
+            for i in range(steps):               # small steps, as a hand would, so Roblox sees them all
+                _mouse(0x0001, dx * (i + 1) // steps - dx * i // steps,
+                       dy * (i + 1) // steps - dy * i // steps)
                 wait(0.01)
         finally:
             _mouse(up)

@@ -5,7 +5,7 @@ Separate from the shiny hunt. It starts on the AniCenter spawn mat and loops:
   go out   walk back out of the door, zoom out, walk on into the grass
   grass    walk a small W D S A circle until a battle starts; fight it; repeat until the super effective
            moves (or all moves) have no uses left, then return
-  return   turn the camera with the arrow keys until the AniCenter is ahead, walk to the door
+  return   turn and tilt the camera (right mouse drag) until the AniCenter is ahead, walk to the door
 
 In a battle: FIGHT, then a SUPER EFFECTIVE move with uses left, else any move with uses left.
 When your Animon faints the party screen opens: Discord is told and another Animon is picked.
@@ -52,8 +52,11 @@ AHEAD = {"w": (0, -110), "s": (0, 110), "a": (-110, 0), "d": (110, 0)}   # where
 STEP = 0.35                    # seconds per step up or down in the grass
 TILT_DOWN = 1600             # mouse pixels with the right button held: far past straight down,
                              # where the camera stops, so it always ends looking at the floor
-TILT_STEP = 100              # each step up while looking for the AniCenter
-TILT_STEPS = 8               # up to about level with the ground
+# Roblox turns the camera about 0.5 degrees per mouse pixel across and 0.4 up and down.
+TILT_STEP = 40               # each step up while looking for the AniCenter, about 15 degrees
+TILT_STEPS = 7               # from straight down to a little above level
+TURN = 90                    # each turn while looking round, about 45 degrees
+TURNS = 12                   # more than once all the way round
 BATTLE_LIMIT = 180              # seconds; a battle that takes longer is not one the macro knows
 
 
@@ -496,7 +499,7 @@ class Farmer:
         mouse button held, mouse moved down). The tilt stops at straight down, so too much is
         fine."""
         self._hold("o", 2.0)
-        self._input(self.game.drag, TILT_DOWN, self.wait)
+        self._input(self.game.drag, 0, TILT_DOWN, self.wait)
 
     def go_back(self):
         self._set("Turning to the AniCenter")
@@ -515,24 +518,32 @@ class Farmer:
         raise Lost("walked for 30 seconds without reaching the AniCenter")
 
     def _find_centre(self):
-        """From looking straight down, tilt up a step at a time and turn all the way round at
-        each step until the AniCenter is ahead. Not found: zoom in a little and do it again."""
-        for zoom in range(4):
-            self._input(self.game.drag, TILT_DOWN, self.wait)
+        """Right mouse button held: from looking straight down, tilt up a step at a time and at
+        each step turn all the way round until the AniCenter is ahead. Not found: zoom in once
+        and look again; still not found: stop and say so."""
+        for zoomed in (False, True):
+            self._input(self.game.drag, 0, TILT_DOWN, self.wait)
             for _ in range(TILT_STEPS):
-                self._input(self.game.drag, -TILT_STEP, self.wait)
-                if self._face_centre(turns=60, lost_ok=True):
+                self._input(self.game.drag, 0, -TILT_STEP, self.wait)
+                if self._face_centre(turns=TURNS, lost_ok=True):
                     return
-            self._hold("i", 0.6)                     # too far out to make it out: come closer
-        raise Lost("could not find the AniCenter by tilting and turning the camera")
+            if not zoomed:
+                self._hold("i", 0.6)                 # too far out to make it out: come closer once
+        raise Lost("could not find the AniCenter by turning and tilting the camera")
 
     def _face_centre(self, turns, lost_ok=False):
         for _ in range(turns):
             spot = self.find_centre(self.game.frame())
-            if spot and abs(spot[0] - vision.REF_W / 2) < 120:
+            off = spot[0] - vision.REF_W / 2 if spot else None
+            if spot and abs(off) < 120:
                 return True
-            # Turn towards it when it is on screen, otherwise keep turning left to find it.
-            self._hold("right" if spot and spot[0] > vision.REF_W / 2 else "left", 0.08)
+            # Seen: turn towards it. Not seen: turn on round to the left to look for it.
+            if spot:
+                dx = int(max(-150, min(150, off / 4)))
+                dx = dx if abs(dx) >= 20 else (20 if off > 0 else -20)
+            else:
+                dx = -TURN
+            self._input(self.game.drag, dx, 0, self.wait)
             self.wait(0.15)
         if not lost_ok:
             raise Lost("could not find the AniCenter by turning the camera")
