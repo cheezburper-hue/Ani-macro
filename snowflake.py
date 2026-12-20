@@ -44,6 +44,11 @@ GRASS_MIN = 0.05
 UNDO = {"w": "s", "s": "w", "a": "d", "d": "a"}
 GRASS_SIDES = {"w": (760, 300, 1160, 560), "a": (300, 450, 760, 1000), "d": (1160, 450, 1500, 1000)}
 GRASS_IN_SIGHT = 0.07
+PATCH_MIN = 20000            # smaller blue patches are scenery or the party icons
+HOME_REACH = 450             # further than this from the patch it left: not that patch
+FOOT = (960, 580)
+STAND = (910, 520, 1010, 640)     # just round the feet, zoomed out or not
+AHEAD = {"w": (0, -110), "s": (0, 110), "a": (-110, 0), "d": (110, 0)}   # where a step would go
 STEP = 0.35                    # seconds per step up or down in the grass
 BATTLE_LIMIT = 180              # seconds; a battle that takes longer is not one the macro knows
 
@@ -197,6 +202,36 @@ def grass_score(frame, box):
     return float((blue & near).mean())
 
 
+def grass_patches(frame):
+    """Labelled grass patches: blades (as in grass_score) blurred together, so one patch is one
+    label. On the user's zoomed-out picture the circled patch is one label of 105,000 pixels and
+    the crossed-out grass by the path is a separate one."""
+    h, s, v = cv2.split(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
+    blue = (h >= 96) & (h <= 108) & (s > 140) & (v > 120)
+    gray = cv2.GaussianBlur(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (3, 3), 0)
+    edges = (np.abs(cv2.Laplacian(gray, cv2.CV_32F)) > 25).astype(np.uint8)
+    blades = (blue & (cv2.dilate(edges, np.ones((5, 5), np.uint8)) > 0)).astype(np.float32)
+    patches = (cv2.blur(blades, (41, 41)) > 0.06).astype(np.uint8)
+    count, labels, stats, centres = cv2.connectedComponentsWithStats(patches)
+    big = {i: tuple(centres[i]) for i in range(1, count) if stats[i, 4] >= PATCH_MIN}
+    return labels, big
+
+
+def patch_at(labels, big, box):
+    """The big patch covering most of `box`, or None."""
+    found = labels[box[1]:box[3], box[0]:box[2]].ravel()
+    found = found[np.isin(found, list(big))]
+    return int(np.bincount(found).argmax()) if found.size >= 200 else None
+
+
+def towards(point):
+    """The key that walks the character towards a point on screen (W is up the screen)."""
+    dx, dy = point[0] - FOOT[0], point[1] - FOOT[1]
+    if abs(dx) > abs(dy):
+        return "d" if dx > 0 else "a"
+    return "s" if dy > 0 else "w"
+
+
 def towards_grass(frame):
     """W, A or D towards clear grass in sight, or None."""
     sides = {key: grass_score(frame, box) for key, box in GRASS_SIDES.items()}
@@ -209,6 +244,10 @@ def on_spawn_mat(frame):
     h, s, v = vision.hsv(frame, (730, 660, 1190, 990))
     # In the game's own view the mat fills about 0.22 of the box; other screens stay under 0.02.
     return float((((h < 6) | (h > 174)) & (s > 170) & (v > 140)).mean()) > 0.08
+
+
+def _distance(a, b):
+    return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2
 
 
 class _Finder:
@@ -377,15 +416,48 @@ class Farmer:
 
     def grass(self):
         self._set("In the grass")
-        step, outside, last = 0, 0, None
+        step, outside, last, home = 0, 0, None, None
         while not (self.out_of_moves or self.need_heal):
             frame = self.game.frame()
             kind = read_screen(frame).kind
             if kind in ("menu", "moves", "party"):  # a battle's intro alone is no reason to stop
                 self.battle()
-                outside, last = 0, None              # the battle may have turned the camera
+                outside, last, home = 0, None, None  # the battle may have turned the camera
+                self._hold("o", 2.0)                 # zoomed out the patch is all in sight
                 continue
-            if kind == "world" and grass_score(frame, FEET) < GRASS_MIN:
+            if kind != "world":
+                self.wait(0.3)
+                continue
+            labels, big = grass_patches(frame)
+            inside = grass_score(frame, FEET) >= GRASS_MIN
+            if not inside and home and big:
+                # Walked out of the patch it was in: back to it (its centre moves little in one
+                # step), never to another patch further off such as the grass by the path.
+                near = min(big, key=lambda i: _distance(big[i], home))
+                if _distance(big[near], home) < HOME_REACH ** 2:
+                    outside += 1
+                    if outside > 40:
+                        raise Lost("walked out of the grass and could not find it again")
+                    home = big[near]
+                    self._hold(towards(home), STEP)
+                    continue
+            here = patch_at(labels, big, STAND) if inside else None
+            if here is not None:
+                outside, home = 0, big[here]
+                # The next step of the circle, but only one that stays in this patch.
+                key = towards(home)                  # a tiny patch: towards its middle
+                for turn in range(4):
+                    dx, dy = AHEAD["wdsa"[(step + turn) % 4]]
+                    probe = (STAND[0] + dx, STAND[1] + dy, STAND[2] + dx, STAND[3] + dy)
+                    if patch_at(labels, big, probe) == here:
+                        key = "wdsa"[(step + turn) % 4]
+                        step += turn
+                        break
+                last = key
+                self._hold(key, STEP)
+                step += 1
+                continue
+            if grass_score(frame, FEET) < GRASS_MIN:
                 outside += 1                         # walked out: back into the grass
                 if outside > 40:
                     raise Lost("walked out of the grass and could not find it again")
@@ -404,7 +476,10 @@ class Farmer:
 
     def go_back(self):
         self._set("Turning to the AniCenter")
-        self._face_centre(turns=60)
+        for zoom in range(5):
+            if self._face_centre(turns=60, lost_ok=zoom < 4):
+                break
+            self._hold("i", 0.6)                     # zoomed out too far to see it: come closer
         self._set("Walking to the AniCenter")
         for _ in range(60):
             self._hold("w", 0.5)
@@ -422,12 +497,13 @@ class Farmer:
         for _ in range(turns):
             spot = self.find_centre(self.game.frame())
             if spot and abs(spot[0] - vision.REF_W / 2) < 120:
-                return
+                return True
             # Turn towards it when it is on screen, otherwise keep turning left to find it.
             self._hold("right" if spot and spot[0] > vision.REF_W / 2 else "left", 0.08)
             self.wait(0.15)
         if not lost_ok:
             raise Lost("could not find the AniCenter by turning the camera")
+        return False
 
     # --- battles
     def battle(self):
