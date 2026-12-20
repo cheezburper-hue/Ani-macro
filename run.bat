@@ -3,7 +3,7 @@ rem Starts Animon Shiny Hunter. The first run installs what it needs (about 2 mi
 setlocal
 cd /d "%~dp0"
 rem Gets the newest version from GitHub first. One line, because the update may replace this file.
-set "REPO="
+set "REPO=cheezburper-hue/Ani-macro"
 powershell -NoProfile -ExecutionPolicy Bypass -File update.ps1 -Repo "%REPO%" & if errorlevel 2 "%~f0" %*
 rem Kept in the user folder: inside a deep project folder Windows' path limit breaks pip.
 set "VENV=%USERPROFILE%\.animon-shiny-hunter"
