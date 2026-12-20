@@ -1,0 +1,14 @@
+# Personal: never shared
+config.json
+logs/
+screenshots/
+backups/
+.version
+
+# The owner's own game pictures and recording: they show player names. Tests need them.
+assets/references/
+assets/recording.mp4
+tests/
+
+__pycache__/
+*.pyc
