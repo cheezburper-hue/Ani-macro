@@ -228,6 +228,13 @@ def patch_at(labels, big, box):
     return int(np.bincount(found).argmax()) if found.size >= 200 else None
 
 
+def nearest(labels, patch):
+    """The point of a patch nearest the character's feet."""
+    ys, xs = np.nonzero(labels[::4, ::4] == patch)
+    i = int(np.argmin((xs * 4 - FOOT[0]) ** 2 + (ys * 4 - FOOT[1]) ** 2))
+    return int(xs[i] * 4), int(ys[i] * 4)
+
+
 def towards(point):
     """The key that walks the character towards a point on screen (W is up the screen)."""
     dx, dy = point[0] - FOOT[0], point[1] - FOOT[1]
@@ -443,18 +450,24 @@ class Farmer:
                     if outside > 40:
                         raise Lost("walked out of the grass and could not find it again")
                     home = big[near]
-                    self._hold(towards(home), STEP)
+                    # Back in at its nearest edge, not its middle: the start of the patch.
+                    self._hold(towards(nearest(labels, near)), STEP)
                     continue
             here = patch_at(labels, big, STAND) if inside else None
             if here is not None:
                 outside, home = 0, big[here]
-                # The next step of the circle, but only one that stays in this patch.
-                key = towards(home)                  # a tiny patch: towards its middle
-                for turn in range(4):
-                    dx, dy = AHEAD["wdsa"[(step + turn) % 4]]
+                # The next step of the circle, but only one that stays in this patch. At its edge
+                # the step out AND the step back are both left out: skipping only the step out
+                # made every circle end one step deeper in the patch.
+                fits = {}
+                for k, (dx, dy) in AHEAD.items():
                     probe = (STAND[0] + dx, STAND[1] + dy, STAND[2] + dx, STAND[3] + dy)
-                    if patch_at(labels, big, probe) == here:
-                        key = "wdsa"[(step + turn) % 4]
+                    fits[k] = patch_at(labels, big, probe) == here
+                both = [k for k in "wdsa" if fits[k] and fits[UNDO[k]]]
+                allowed = both or [k for k in "wdsa" if fits[k]] or ["wdsa"[step % 4]]
+                for turn in range(4):
+                    key = "wdsa"[(step + turn) % 4]
+                    if key in allowed:
                         step += turn
                         break
                 last = key
