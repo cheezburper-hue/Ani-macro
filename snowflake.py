@@ -30,6 +30,7 @@ log = logging.getLogger("hunter")
 NURSE_AT = ((960, 470), (960, 500), (960, 445))
 NURSE_TAG = config.ROOT / "assets" / "nurse_heal_tag.png"   # her "HEAL" speech tag
 TAG_TO_HEAD = (-95, 36)         # her head, from the tag's centre, at full size
+MOVE_INFO = config.ROOT / "assets" / "battle_move_info.png"   # the "i" on every move card
 FIGHT_BUTTON = config.ROOT / "assets" / "battle_fight.png"  # fist and "FIGHT" on the menu
 FIGHT_TO_RUN = (427, 40)        # RUN's centre, from FIGHT's, at full size (user's recording)
 BUBBLE_AT = (900, 200)          # on the speech bubble: clicking it shows the next line
@@ -47,7 +48,7 @@ GRASS_IN_SIGHT = 0.07
 PATCH_MIN = 20000            # smaller blue patches are scenery or the party icons
 HOME_REACH = 450             # further than this from the patch it left: not that patch
 TREE_NEAR = 300              # the user's tree picture: its leaves 204 px off; elsewhere 377+
-PATH_FAR = 300               # in every grass picture the path is 65 to 160 px from the feet
+CENTRE_NEAR = 90             # further than this from the patch's middle: walk back to it
 FOOT = (960, 580)
 STAND = (910, 520, 1010, 640)     # just round the feet, zoomed out or not
 AHEAD = {"w": (0, -110), "s": (0, 110), "a": (-110, 0), "d": (110, 0)}   # where a step would go
@@ -92,7 +93,7 @@ def read_screen(frame):
     joined = "".join(words)
     if "party" in words and "inbattle" in joined:
         return Screen("party", lines)
-    if sum("uses" in w for w in words) >= 2:
+    if sum("uses" in w for w in words) >= 2 or len(move_cards(frame)) >= 2:
         return Screen("moves", lines)
     fight = find_fight(frame)
     if fight or any(w in ("fight", "items") for w in words):
@@ -112,8 +113,45 @@ def _centre(box):
     return ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
 
 
+_info = None
+
+
+def move_cards(frame):
+    """[(click point, super effective)] for every move card, found by its "i" button (the user's
+    moves screens: all four at 0.77 to 1.0; nothing on any other screen above 0.64). A super
+    effective card has the green SUPER EFFECTIVE tag above its name."""
+    global _info
+    if _info is None:
+        _info = cv2.imread(str(MOVE_INFO))
+    area = frame[550:, 1000:]
+    found = []                                        # (score, x, y, scale)
+    for scale in np.arange(0.8, 1.45, 0.05):
+        button = cv2.resize(_info, None, fx=scale, fy=scale)
+        scores = cv2.matchTemplate(area, button, cv2.TM_CCOEFF_NORMED)
+        for y, x in zip(*np.nonzero(scores > 0.7)):
+            hit = (float(scores[y, x]), 1000 + x + button.shape[1] // 2,
+                   550 + y + button.shape[0] // 2, scale)
+            same = [f for f in found if abs(f[1] - hit[1]) < 40 and abs(f[2] - hit[2]) < 40]
+            if not same:
+                found.append(hit)
+            elif hit[0] > same[0][0]:
+                found[found.index(same[0])] = hit
+    cards = []
+    for _, x, y, scale in found:
+        h, s, v = vision.hsv(frame, (int(x - 200 * scale), int(y - 105 * scale),
+                                     int(x - 20 * scale), int(y - 65 * scale)))
+        # The tag's green: hue 65 to 68. Super effective cards 0.20 to 0.35, the others 0.08 at most.
+        green = ((h >= 55) & (h <= 75) & (s > 110) & (v > 150)).mean()
+        cards.append(((int(x - 110 * scale), int(y - 35 * scale)), bool(green > 0.15)))
+    return sorted(cards, key=lambda card: (card[0][1] // 60, card[0][0]))   # reading order
+
+
 def moves(frame, lines):
-    """[(click point, super effective)] for every move card, read from its "USES" line."""
+    """[(click point, super effective)] for every move card: by picture, else from the
+    "USES" lines the text reader found."""
+    cards = move_cards(frame)
+    if len(cards) >= 2:
+        return cards
     found = []
     for text, (left, top, right, bottom) in lines:
         if "uses" not in vision.plain(text):
@@ -263,13 +301,6 @@ def tree_near(frame):
                        (15, 15))
     leaves = (h >= 97) & (h <= 108) & (s > 110) & (v >= 240) & (texture < 6)
     return _nearest_in(_big(leaves, 8000), TREE_NEAR)
-
-
-def path_near(frame):
-    """The nearest point of the brown path (where the patch starts), or None."""
-    h, s, v = cv2.split(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
-    brown = ((h <= 20) | (h >= 140)) & (s >= 20) & (s <= 110) & (v >= 90) & (v <= 215)
-    return _nearest_in(_big(brown, 40000), 2000)
 
 
 def towards(point):
@@ -509,14 +540,14 @@ class Farmer:
                     if key in allowed:
                         step += turn
                         break
-                tree, path = tree_near(frame), path_near(frame)
+                tree = tree_near(frame)
                 if tree:
                     # The tree's leaves: step away from them, staying in the patch if possible.
                     key = max([k for k in "wdsa" if fits[k]] or [UNDO[towards(tree)]],
                               key=lambda k: _distance((FOOT[0] + AHEAD[k][0], FOOT[1] + AHEAD[k][1]),
                                                       tree))
-                elif path and _distance(path, FOOT) > PATH_FAR ** 2:
-                    key = towards(path)              # deep in the patch: back to its start by the path
+                elif _distance(home, FOOT) > CENTRE_NEAR ** 2:
+                    key = towards(home)              # off its middle: back to the middle
                 last = key
                 self._hold(key, STEP)
                 step += 1
@@ -543,7 +574,9 @@ class Farmer:
         mouse button held, mouse moved down). The tilt stops at straight down, so too much is
         fine."""
         self._hold("o", 2.0)
-        self._input(self.game.drag, 0, TILT_DOWN, self.wait)
+        # Never drag the mouse over a battle screen: the moves and menu buttons are there.
+        if read_screen(self.game.frame()).kind == "world":
+            self._input(self.game.drag, 0, TILT_DOWN, self.wait)
 
     def go_back(self):
         self._set("Turning to the AniCenter")
